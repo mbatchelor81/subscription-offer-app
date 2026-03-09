@@ -58,12 +58,15 @@ jobs:
           path: services/offer-decision-service/coverage.xml
 
   # -----------------------------------------------------------------
-  # Job 2: SonarCloud Scan
+  # Job 2: SonarCloud Scan (PRs + main only; skipped for demo/* pushes)
   # -----------------------------------------------------------------
   sonar:
     name: SonarCloud Scan
     runs-on: ubuntu-latest
     needs: lint-test
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -85,13 +88,18 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
   # -----------------------------------------------------------------
-  # Job 3: Build & Push Docker Image (main only)
+  # Job 3: Build & Push Docker Image (main + demo/* branches)
   # -----------------------------------------------------------------
   build-push:
     name: Build & Push Image
     runs-on: ubuntu-latest
     needs: [lint-test, sonar]
-    if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/demo/')) && github.event_name == 'push'
+    if: >-
+      always() &&
+      needs.lint-test.result == 'success' &&
+      (needs.sonar.result == 'success' || needs.sonar.result == 'skipped') &&
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/demo/'))
     permissions:
       id-token: write   # Required for OIDC
       contents: read
@@ -134,7 +142,7 @@ jobs:
       image_uri: ${{ steps.image.outputs.uri }}
 
   # -----------------------------------------------------------------
-  # Job 4: Deploy to EKS (main only, after build)
+  # Job 4: Deploy to EKS (main + demo/* branches, after build)
   # -----------------------------------------------------------------
   deploy:
     name: Deploy to EKS
