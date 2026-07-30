@@ -9,7 +9,6 @@ import pytest
 
 from app.policy import OfferDecision, decide
 
-
 # ── Rule 1: High churn-risk + high-value subscriber ────────────────
 
 

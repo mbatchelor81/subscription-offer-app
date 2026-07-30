@@ -6,7 +6,7 @@ variable "repository_name" {
 variable "image_tag_mutability" {
   description = "Tag mutability setting (MUTABLE or IMMUTABLE)"
   type        = string
-  default     = "MUTABLE"
+  default     = "IMMUTABLE"
 }
 
 variable "force_delete" {
@@ -18,7 +18,7 @@ variable "force_delete" {
 variable "encryption_type" {
   description = "Encryption type for the repository (AES256 or KMS)"
   type        = string
-  default     = "AES256"
+  default     = "KMS"
 }
 
 variable "kms_key_arn" {

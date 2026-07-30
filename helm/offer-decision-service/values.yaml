@@ -6,8 +6,9 @@ replicaCount: 2
 
 image:
   repository: offer-decision-service
-  tag: "latest"
-  pullPolicy: IfNotPresent
+  # Defaults to the chart appVersion; CI overrides with the immutable commit SHA.
+  tag: ""
+  pullPolicy: Always
 
 imagePullSecrets: []
 nameOverride: ""
@@ -19,13 +20,18 @@ serviceAccount:
   annotations: {}
   name: ""
 
+# -- The service never calls the Kubernetes API
+automountServiceAccountToken: false
+
 # -- Pod-level settings
 podAnnotations: {}
 podSecurityContext:
   runAsNonRoot: true
-  runAsUser: 1000
-  runAsGroup: 1000
-  fsGroup: 1000
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
 
 securityContext:
   allowPrivilegeEscalation: false
@@ -87,6 +93,13 @@ secretRef:
   name: "offer-decision-service-secrets"
   keys:
     OPENAI_API_KEY: "openai-api-key"
+
+# -- Restrict pod traffic to the application port
+networkPolicy:
+  enabled: true
+  # Sources allowed to reach the application port. An empty list allows any
+  # source in the cluster (still blocking every other port on the pod).
+  ingressFrom: []
 
 # -- Node selector, tolerations, affinity
 nodeSelector: {}

@@ -42,8 +42,8 @@ def get_request_id() -> str:
 
 
 def _add_otel_context(
-    logger: logging.Logger,  # noqa: ARG001
-    method_name: str,  # noqa: ARG001
+    logger: logging.Logger,
+    method_name: str,
     event_dict: dict,
 ) -> dict:
     """Inject trace_id, span_id, and request_id into every log entry."""
@@ -139,7 +139,7 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
 # ---------------------------------------------------------------------------
 
 
-def setup(app) -> None:  # noqa: ANN001
+def setup(app) -> None:
     """Wire logging, tracing, and metrics into a FastAPI application.
 
     Parameters

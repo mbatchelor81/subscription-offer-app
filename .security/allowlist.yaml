@@ -1,0 +1,64 @@
+# ---------------------------------------------------------------------------
+# Security finding allowlist
+# ---------------------------------------------------------------------------
+# Every entry suppresses ONE finding ID for ONE tool. Blanket suppressions
+# (wildcards, whole rule families, "skip all Terraform checks") are not
+# allowed — see docs/dependency-update-process.md.
+#
+# Required fields:
+#   id            Finding identifier (CVE / GHSA / PYSEC / Checkov check ID /
+#                 Gitleaks fingerprint / CodeQL rule ID)
+#   tool          One of: codeql | pip-audit | npm-audit | gitleaks | trivy | checkov
+#   scope         Where the finding applies (path, image, resource)
+#   justification Why it is acceptable to ship with this finding open
+#   owner         Person accountable for the exception
+#   review_by     ISO date. After this date the entry stops suppressing the
+#                 finding and the security workflow fails until it is renewed.
+# ---------------------------------------------------------------------------
+
+allowlist:
+  - id: CKV_AWS_358
+    tool: checkov
+    scope: infra/terraform/modules/iam — aws_iam_policy_document.cicd_assume_role
+    justification: >-
+      False positive caused by static evaluation. The trust policy pins the
+      OIDC subject to explicit claims (refs/heads/main, refs/heads/demo/*,
+      pull_request) supplied through var.github_oidc_subjects, and the
+      variable has a validation rule rejecting subjects that do not pin a
+      claim after the repository. Checkov only inspects literal condition
+      values, so it cannot see the rendered list.
+    owner: platform-security
+    review_by: 2026-10-31
+
+  - id: CKV_K8S_21
+    tool: checkov
+    scope: helm/offer-decision-service — all rendered manifests
+    justification: >-
+      The chart never hardcodes a namespace; every manifest renders
+      `namespace: {{ .Release.Namespace }}` and CI deploys with
+      `helm upgrade --namespace offer-decision`. Checkov renders the chart
+      with `helm template` defaults, which reports the `default` namespace.
+    owner: platform-security
+    review_by: 2026-10-31
+
+  - id: CKV_K8S_43
+    tool: checkov
+    scope: helm/offer-decision-service — Deployment container image
+    justification: >-
+      Deployments are pinned to the immutable commit-SHA tag produced by CI
+      and the ECR repository is created with IMMUTABLE tag mutability, so a
+      tag cannot be repointed. Moving to digest pinning requires a release
+      pipeline change tracked separately.
+    owner: platform-security
+    review_by: 2026-10-31
+
+  - id: CKV_K8S_35
+    tool: checkov
+    scope: helm/offer-decision-service — OPENAI_API_KEY from secretKeyRef
+    justification: >-
+      The application reads OPENAI_API_KEY from the environment; moving to a
+      mounted secret file requires an application change that is out of scope
+      for the security-scanning rollout. The value comes from an externally
+      managed Kubernetes Secret, never from the chart.
+    owner: platform-security
+    review_by: 2026-10-31

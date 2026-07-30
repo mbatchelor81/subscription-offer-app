@@ -23,6 +23,10 @@ locals {
   oidc_provider_arn = var.create_oidc_provider ? aws_iam_openid_connect_provider.github[0].arn : var.existing_oidc_provider_arn
   account_id        = data.aws_caller_identity.current.account_id
   region            = data.aws_region.current.name
+
+  eks_cluster_arns = length(var.eks_cluster_arns) > 0 ? var.eks_cluster_arns : [
+    "arn:aws:eks:${local.region}:${local.account_id}:cluster/${var.project_name}"
+  ]
 }
 
 ################################################################################
@@ -45,10 +49,12 @@ data "aws_iam_policy_document" "cicd_assume_role" {
       values   = ["sts.amazonaws.com"]
     }
 
+    # Only the listed refs/workflow contexts may assume the role — never a
+    # bare "repo:<owner>/<repo>:*", which any branch or PR could satisfy.
     condition {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = [for repo in var.github_repositories : "repo:${repo}:*"]
+      values   = var.github_oidc_subjects
     }
   }
 }
@@ -98,9 +104,8 @@ data "aws_iam_policy_document" "cicd_permissions" {
     effect = "Allow"
     actions = [
       "eks:DescribeCluster",
-      "eks:ListClusters",
     ]
-    resources = var.eks_cluster_arns
+    resources = local.eks_cluster_arns
   }
 }
 
@@ -153,16 +158,23 @@ resource "aws_iam_role" "irsa" {
 data "aws_iam_policy_document" "irsa_permissions" {
   count = var.create_irsa_role ? 1 : 0
 
+  # ecr:GetAuthorizationToken has no resource-level permissions in IAM.
+  statement {
+    sid       = "ECRAuth"
+    effect    = "Allow"
+    actions   = ["ecr:GetAuthorizationToken"]
+    resources = ["*"]
+  }
+
   statement {
     sid    = "ECRPull"
     effect = "Allow"
     actions = [
-      "ecr:GetAuthorizationToken",
       "ecr:BatchCheckLayerAvailability",
       "ecr:GetDownloadUrlForLayer",
       "ecr:BatchGetImage",
     ]
-    resources = ["*"]
+    resources = var.ecr_repository_arns
   }
 }
 
