@@ -401,7 +401,7 @@ class TestCircuitBreaker:
         assert ai.breaker.allow() is False  # concurrent caller short-circuits
 
         # Once the in-flight probe finishes, half-open admits the next one.
-        ai.breaker._probe_in_flight = False
+        monkeypatch.setattr(ai.breaker, "_probe_in_flight", False)
         assert ai.breaker.allow() is True
         assert ai.breaker.state is ai.BreakerState.HALF_OPEN
 
@@ -549,13 +549,13 @@ class TestSecretsHygiene:
 
     def test_api_key_is_only_read_from_environment(self, monkeypatch):
         monkeypatch.setenv("OPENAI_API_KEY", self._SENTINEL)
-        ai._cached_client = None
-        ai._client_initialized = False
+        monkeypatch.setattr(ai, "_cached_client", None)
+        monkeypatch.setattr(ai, "_client_initialized", False)
         assert _real_client() is not None
 
         monkeypatch.delenv("OPENAI_API_KEY")
-        ai._cached_client = None
-        ai._client_initialized = False
+        monkeypatch.setattr(ai, "_cached_client", None)
+        monkeypatch.setattr(ai, "_client_initialized", False)
         assert _real_client() is None
 
     def test_failure_logs_never_contain_key_or_prompt(self, monkeypatch, caplog):
