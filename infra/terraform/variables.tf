@@ -33,7 +33,7 @@ variable "ecr_repository_name" {
 variable "ecr_encryption_type" {
   description = "Encryption type for ECR (AES256 or KMS)"
   type        = string
-  default     = "AES256"
+  default     = "KMS"
 }
 
 ################################################################################
@@ -52,10 +52,14 @@ variable "existing_oidc_provider_arn" {
   default     = "arn:aws:iam::599083837640:oidc-provider/token.actions.githubusercontent.com"
 }
 
-variable "github_repositories" {
-  description = "GitHub repos allowed to assume the CI/CD role (owner/repo format)"
+variable "github_oidc_subjects" {
+  description = "GitHub OIDC subject claims allowed to assume the CI/CD role"
   type        = list(string)
-  default     = ["mbatchelor81/subscription-offer-app"]
+  default = [
+    "repo:mbatchelor81/subscription-offer-app:ref:refs/heads/main",
+    "repo:mbatchelor81/subscription-offer-app:ref:refs/heads/demo/*",
+    "repo:mbatchelor81/subscription-offer-app:pull_request",
+  ]
 }
 
 ################################################################################
@@ -63,9 +67,9 @@ variable "github_repositories" {
 ################################################################################
 
 variable "eks_cluster_arns" {
-  description = "ARNs of EKS clusters the CI/CD role can describe"
+  description = "ARNs of EKS clusters the CI/CD role can describe (empty = the project cluster in this account)"
   type        = list(string)
-  default     = ["*"]
+  default     = []
 }
 
 variable "create_irsa_role" {

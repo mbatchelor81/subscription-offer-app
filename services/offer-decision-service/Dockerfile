@@ -18,19 +18,27 @@ COPY pyproject.toml .
 # Install production dependencies only into a virtual-env so we can
 # copy just the site-packages to the runtime stage.
 RUN python -m venv /opt/venv \
-    && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
+    && /opt/venv/bin/pip install --no-cache-dir --upgrade pip setuptools \
     && /opt/venv/bin/pip install --no-cache-dir .
 
-# ---------- Stage 2: production ----------
-FROM python:3.12-slim AS production
+# ---------- Stage 2: runtime base (shared by production and dev) ----------
+FROM python:3.12-slim AS runtime-base
 
-LABEL maintainer="offer-decision-service"
-
-# Create a non-root user
-RUN groupadd --gid 1000 appuser \
-    && useradd --uid 1000 --gid 1000 --create-home appuser
+# Create a non-root user with a high UID so it cannot collide with a host user
+RUN groupadd --gid 10001 appuser \
+    && useradd --uid 10001 --gid 10001 --create-home appuser
 
 WORKDIR /app
+
+# Ensure the venv binaries are on PATH
+ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+# ---------- Stage 3: production ----------
+FROM runtime-base AS production
+
+LABEL maintainer="offer-decision-service"
 
 # Copy only the virtual-env from the builder stage
 COPY --from=builder /opt/venv /opt/venv
@@ -38,10 +46,11 @@ COPY --from=builder /opt/venv /opt/venv
 # Copy application source
 COPY app/ ./app/
 
-# Ensure the venv binaries are on PATH
-ENV PATH="/opt/venv/bin:$PATH" \
-    PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+# Installers are not needed to serve traffic and are a recurring source of
+# HIGH findings (e.g. CVE-2025-47273 in setuptools, pip's vendored msgpack).
+RUN /opt/venv/bin/python -m pip uninstall --yes setuptools pip \
+    && /usr/local/bin/python -m pip uninstall --yes setuptools pip \
+    && rm -rf /root/.cache
 
 # Switch to non-root user
 USER appuser
@@ -55,10 +64,13 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 # Production CMD — no --reload
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
-# ---------- Stage 3: dev (used by docker-compose for local development) ----------
-FROM production AS dev
+# ---------- Stage 4: dev (used by docker-compose for local development) ----------
+FROM runtime-base AS dev
 
-USER root
+# Copy the virtual-env (still has pip, unlike the production stage)
+COPY --from=builder /opt/venv /opt/venv
+
+COPY app/ ./app/
 
 # Need pyproject.toml for dev extras install
 COPY pyproject.toml .

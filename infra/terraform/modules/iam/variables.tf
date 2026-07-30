@@ -23,9 +23,14 @@ variable "github_oidc_thumbprint" {
   default     = "6938fd4d98bab03faadb97b34396831e3780aea1"
 }
 
-variable "github_repositories" {
-  description = "List of GitHub repositories allowed to assume the CI/CD role (format: owner/repo)"
+variable "github_oidc_subjects" {
+  description = "GitHub OIDC subject claims allowed to assume the CI/CD role (repo:<owner>/<repo>:<claim>:<value>)"
   type        = list(string)
+
+  validation {
+    condition     = alltrue([for s in var.github_oidc_subjects : length(split(":", s)) > 2])
+    error_message = "Each subject must pin a claim after the repository, e.g. repo:owner/repo:ref:refs/heads/main."
+  }
 }
 
 # ── CI/CD Policy Targets ─────────────────────────────────────────────────────
@@ -36,9 +41,9 @@ variable "ecr_repository_arns" {
 }
 
 variable "eks_cluster_arns" {
-  description = "List of EKS cluster ARNs the CI/CD role can read"
+  description = "EKS cluster ARNs the CI/CD role can read (defaults to the project cluster in this account)"
   type        = list(string)
-  default     = ["*"]
+  default     = []
 }
 
 # ── IRSA ─────────────────────────────────────────────────────────────────────

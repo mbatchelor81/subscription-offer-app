@@ -6,15 +6,15 @@
 # ============================================================
 
 # ---------- Stage 1: install dependencies ----------
-FROM node:20-alpine AS deps
+FROM node:22-alpine AS deps
 
 WORKDIR /app
 
-COPY package.json package-lock.json* ./
-RUN npm ci --ignore-scripts || npm install --ignore-scripts
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts
 
 # ---------- Stage 2: build ----------
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 
 WORKDIR /app
 
@@ -25,9 +25,14 @@ COPY . .
 RUN npm run build
 
 # ---------- Stage 3: production ----------
-FROM node:20-alpine AS production
+FROM node:22-alpine AS production
 
 LABEL maintainer="demo-ui"
+
+# Pick up Alpine security patches, then drop npm — the standalone server runs
+# on plain node, and npm's bundled dependencies carry HIGH/CRITICAL CVEs.
+RUN apk --no-cache upgrade \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 # Create a non-root user
 RUN addgroup --gid 1001 --system appuser \
@@ -53,12 +58,12 @@ ENV PORT=3000 \
 CMD ["node", "server.js"]
 
 # ---------- Stage 4: development ----------
-FROM node:20-alpine AS dev
+FROM node:22-alpine AS dev
 
 WORKDIR /app
 
-COPY package.json package-lock.json* ./
-RUN npm ci || npm install
+COPY package.json package-lock.json ./
+RUN npm ci
 
 COPY . .
 
