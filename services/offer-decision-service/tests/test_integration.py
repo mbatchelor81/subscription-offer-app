@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app.main import app
 from app.models import OfferResponse, SubscriberRequest
@@ -263,7 +264,7 @@ class TestResponseContract:
         assert req.subscriber_id == "TEST"
 
         # Invalid: negative tenure
-        with pytest.raises(Exception):
+        with pytest.raises(ValidationError):
             SubscriberRequest(
                 subscriber_id="TEST",
                 tenure_months=-1,
@@ -273,7 +274,7 @@ class TestResponseContract:
             )
 
         # Invalid: churn_risk > 1
-        with pytest.raises(Exception):
+        with pytest.raises(ValidationError):
             SubscriberRequest(
                 subscriber_id="TEST",
                 tenure_months=12,

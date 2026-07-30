@@ -15,16 +15,16 @@ import pytest
 from app.ai_explain import _client, enhance_explanation
 
 # Common kwargs used across tests
-_BASE_KWARGS = dict(
-    subscriber_id="SUB-001",
-    tenure_months=24,
-    avg_monthly_spend=100.0,
-    churn_risk=0.8,
-    current_plan="Basic",
-    offer_name="Premium Loyalty Bundle",
-    discount_pct=25,
-    policy_explanation="High churn risk and high value subscriber.",
-)
+_BASE_KWARGS = {
+    "subscriber_id": "SUB-001",
+    "tenure_months": 24,
+    "avg_monthly_spend": 100.0,
+    "churn_risk": 0.8,
+    "current_plan": "Basic",
+    "offer_name": "Premium Loyalty Bundle",
+    "discount_pct": 25,
+    "policy_explanation": "High churn risk and high value subscriber.",
+}
 
 
 # ── _client() helper ───────────────────────────────────────────────
