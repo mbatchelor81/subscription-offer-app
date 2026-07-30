@@ -2,7 +2,11 @@
 
 import { useState } from "react";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+// Next.js inlines NEXT_PUBLIC_* at build time. Defaulting to an empty string
+// makes the browser call the same origin, so an ingress can route the API path
+// to the backend without rebuilding the image. Local development sets this to
+// http://localhost:8000 via .env.development.
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "";
 
 const PLAN_OPTIONS = ["Basic", "Standard", "Standard Plus", "Premium", "Premium Plus", "Unlimited"];
 

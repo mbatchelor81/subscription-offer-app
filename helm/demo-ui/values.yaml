@@ -1,0 +1,114 @@
+# ---------------------------------------------------------------
+# Default values for demo-ui Helm chart
+# ---------------------------------------------------------------
+
+replicaCount: 2
+
+image:
+  repository: 599083837640.dkr.ecr.us-east-1.amazonaws.com/demo-ui
+  tag: "latest"
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# -- Service account configuration
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+# -- Pod-level settings
+podAnnotations: {}
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1001
+  runAsGroup: 1001
+  fsGroup: 1001
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+# -- Service
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 3000
+
+# -- Probes
+livenessProbe:
+  httpGet:
+    path: /
+    port: http
+  initialDelaySeconds: 10
+  periodSeconds: 15
+  timeoutSeconds: 5
+  failureThreshold: 3
+
+readinessProbe:
+  httpGet:
+    path: /
+    port: http
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+# -- Resource requests and limits
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+# -- Horizontal Pod Autoscaler (disabled by default)
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 75
+  # targetMemoryUtilizationPercentage: 80
+
+# -- Application environment variables (non-sensitive)
+#
+# NOTE: Next.js inlines NEXT_PUBLIC_* variables into the browser bundle at
+# BUILD time, so changing this value at runtime does NOT change the URL the
+# browser calls. The image is built with an empty value, which makes the UI
+# issue same-origin relative requests (e.g. `/api/v1/offer`) that the ALB
+# ingress below routes to the backend Service. Only override this (and rebuild
+# the image with the matching `NEXT_PUBLIC_API_URL` build arg) if the API is
+# served from a different origin.
+config:
+  NEXT_PUBLIC_API_URL: ""
+
+# -- ALB ingress (AWS Load Balancer Controller)
+# Disabled by default so `helm template`/`helm lint` work in any environment.
+ingress:
+  enabled: false
+  className: alb
+  host: ""
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
+    alb.ingress.kubernetes.io/healthcheck-path: /
+  # -- Backend service the API paths are routed to
+  backend:
+    serviceName: offer-decision-service
+    servicePort: 80
+    # -- Paths served by the backend API (everything else goes to the UI)
+    paths:
+      - /api/v1/offer
+      - /healthz
+
+# -- Node selector, tolerations, affinity
+nodeSelector: {}
+tolerations: []
+affinity: {}

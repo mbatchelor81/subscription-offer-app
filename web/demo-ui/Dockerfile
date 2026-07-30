@@ -1,8 +1,13 @@
 # ============================================================
 # demo-ui  —  multi-stage production Dockerfile
 # ============================================================
-# Runtime environment variables:
-#   NEXT_PUBLIC_API_URL – Backend API URL (baked at build time)
+# Build arguments:
+#   NEXT_PUBLIC_API_URL – Backend API origin, inlined into the browser bundle by
+#                         Next.js. Defaults to empty so the UI issues same-origin
+#                         relative requests (e.g. /api/v1/offer) that an ingress
+#                         routes to the backend. Only set it when the API is
+#                         served from a different origin, e.g.
+#                         `docker build --build-arg NEXT_PUBLIC_API_URL=https://api.example.com`
 # ============================================================
 
 # ---------- Stage 1: install dependencies ----------
@@ -20,6 +25,9 @@ WORKDIR /app
 
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
+
+ARG NEXT_PUBLIC_API_URL=""
+ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
 
 # Build the Next.js standalone application
 RUN npm run build

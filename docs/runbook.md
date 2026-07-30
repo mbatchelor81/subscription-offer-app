@@ -2,10 +2,54 @@
 
 ## Table of Contents
 
+- [How to Reach the App](#how-to-reach-the-app)
 - [Health Check Endpoints](#health-check-endpoints)
 - [Key Configuration Values](#key-configuration-values)
 - [How to Roll Back a Deployment](#how-to-roll-back-a-deployment)
 - [Troubleshooting Common Issues](#troubleshooting-common-issues)
+
+---
+
+## How to Reach the App
+
+The demo UI is exposed through an AWS Application Load Balancer created by the
+AWS Load Balancer Controller from the ingress in `helm/demo-ui` (enable it with
+`--set ingress.enabled=true`).
+
+**Find the ALB URL:**
+
+```bash
+kubectl get ingress -n offer-decision
+```
+
+The `ADDRESS` column holds the ALB DNS name, e.g.
+`k8s-offerdec-demoui-1a2b3c4d5e-123456789.us-east-1.elb.amazonaws.com`.
+Provisioning takes a couple of minutes after first install; re-run the command
+until `ADDRESS` is populated.
+
+```bash
+ALB=$(kubectl get ingress -n offer-decision demo-ui \
+  -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+
+open "http://$ALB"                 # UI
+curl -s "http://$ALB/healthz"      # backend health via the same ALB
+```
+
+**Path routing (single origin, one ALB):**
+
+| Path | Target Service | Port |
+|------|----------------|------|
+| `/api/v1/offer` | `offer-decision-service` | 80 |
+| `/healthz` | `offer-decision-service` | 80 |
+| `/` (everything else) | `demo-ui` | 80 |
+
+Because the UI and API share an origin, the browser calls the relative path
+`/api/v1/offer` — `NEXT_PUBLIC_API_URL` is baked in empty at image build time
+(see [Key Configuration Values](#key-configuration-values)).
+
+**Local development** still uses two origins: UI on `http://localhost:3000`,
+API on `http://localhost:8000` (set via `web/demo-ui/.env.development` for
+`npm run dev`, and via `.env` for `docker compose`).
 
 ---
 
@@ -40,7 +84,7 @@ kubectl -n offer-decision exec deploy/offer-decision-service -- \
 | `APP_ENV` | `.env` / ConfigMap | Environment identifier (`local`, `dev`, `staging`, `prod`) |
 | `LOG_LEVEL` | `.env` / ConfigMap | Logging verbosity (`debug`, `info`, `warning`, `error`) |
 | `OPENAI_API_KEY` | `.env` / K8s Secret | OpenAI API key for AI-enhanced explanations |
-| `NEXT_PUBLIC_API_URL` | `.env` / ConfigMap | Backend URL the frontend calls |
+| `NEXT_PUBLIC_API_URL` | `.env` / build arg | Backend URL the frontend calls. Next.js inlines `NEXT_PUBLIC_*` at **build** time, so the ConfigMap value does not change what the browser calls — empty means same-origin relative requests. To point at another origin, rebuild the image with `--build-arg NEXT_PUBLIC_API_URL=...` |
 | `DATABASE_URL` | `.env` / K8s Secret | PostgreSQL connection string (optional) |
 
 ### Infrastructure Values (Terraform)
@@ -60,6 +104,14 @@ Key overrides live in `helm/offer-decision-service/values.yaml`:
 - `replicaCount` — Number of pod replicas
 - `resources.requests/limits` — CPU/memory resource bounds
 - `env.*` — Runtime environment variables
+
+Frontend overrides live in `helm/demo-ui/values.yaml`:
+
+- `image.repository` / `image.tag` — `demo-ui` ECR image
+- `ingress.enabled` — Create the ALB ingress (`false` by default)
+- `ingress.host` — Optional host rule; unset serves on the raw ALB DNS name
+- `ingress.backend.serviceName/servicePort` — Backend Service the API paths route to
+- `ingress.backend.paths` — Paths served by the backend (`/api/v1/offer`, `/healthz`)
 
 ---
 
@@ -157,15 +209,24 @@ kubectl -n offer-decision set image \
 **Symptoms:** UI shows network errors or blank offer results.
 
 **Steps:**
-1. Verify `NEXT_PUBLIC_API_URL` is set correctly in the frontend pod/ConfigMap.
-2. Check that the backend Kubernetes Service is reachable:
+1. Confirm the browser is calling the expected URL (DevTools → Network). In the
+   cluster it must be the relative `/api/v1/offer` on the ALB origin. An absolute
+   `http://localhost:8000` means the image was built with `NEXT_PUBLIC_API_URL`
+   set — rebuild it with an empty build arg.
+2. Check the ingress routes the API path to the backend:
+   ```bash
+   kubectl -n offer-decision describe ingress demo-ui
+   curl -s "http://$(kubectl get ingress -n offer-decision demo-ui \
+     -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')/healthz"
+   ```
+3. Check that the backend Kubernetes Service is reachable:
    ```bash
    kubectl -n offer-decision get svc
    ```
-3. Test connectivity from the frontend pod:
+4. Test connectivity from the frontend pod:
    ```bash
    kubectl -n offer-decision exec deploy/demo-ui -- \
-     curl -s http://offer-decision-service:8000/healthz
+     curl -s http://offer-decision-service:80/healthz
    ```
 
 ### 5. CI/CD Pipeline Fails to Push Image
