@@ -1,0 +1,9 @@
+{
+  "extends": "next/core-web-vitals",
+  "overrides": [
+    {
+      "files": ["__tests__/**/*.js", "jest.setup.js"],
+      "env": { "jest": true, "node": true }
+    }
+  ]
+}

@@ -210,6 +210,7 @@ __marimo__/
 node_modules/
 .next/
 out/
+coverage/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
