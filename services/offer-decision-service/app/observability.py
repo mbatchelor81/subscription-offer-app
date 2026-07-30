@@ -18,6 +18,7 @@ from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from prometheus_client import Counter, Gauge, Histogram
 from prometheus_fastapi_instrumentator import Instrumentator
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -29,6 +30,37 @@ from starlette.responses import Response
 _request_id_ctx: ContextVar[str] = ContextVar("request_id", default="-")
 
 SERVICE_NAME = "offer-decision-service"
+
+# ---------------------------------------------------------------------------
+# AI explanation metrics
+#
+# Label values are drawn from a fixed vocabulary of outcome/reason constants —
+# never from request payloads, credentials, or model output — so cardinality
+# stays bounded and no secret or PII can reach ``/metrics``.
+# ---------------------------------------------------------------------------
+AI_EXPLAIN_CALLS = Counter(
+    "ai_explanation_calls",
+    "OpenAI explanation attempts by result and reason.",
+    labelnames=("result", "reason"),
+)
+
+AI_EXPLAIN_LATENCY = Histogram(
+    "ai_explanation_latency_seconds",
+    "Latency of a single OpenAI explanation attempt.",
+    labelnames=("outcome",),
+    buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 10.0),
+)
+
+AI_EXPLAIN_FALLBACKS = Counter(
+    "ai_explanation_fallbacks",
+    "Requests served with the deterministic policy explanation, by reason.",
+    labelnames=("reason",),
+)
+
+AI_EXPLAIN_BREAKER_STATE = Gauge(
+    "ai_explanation_circuit_breaker_state",
+    "AI explanation circuit breaker state (0=closed, 1=half_open, 2=open).",
+)
 
 
 def get_request_id() -> str:
@@ -42,8 +74,8 @@ def get_request_id() -> str:
 
 
 def _add_otel_context(
-    logger: logging.Logger,  # noqa: ARG001
-    method_name: str,  # noqa: ARG001
+    logger: logging.Logger,
+    method_name: str,
     event_dict: dict,
 ) -> dict:
     """Inject trace_id, span_id, and request_id into every log entry."""
@@ -139,7 +171,7 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
 # ---------------------------------------------------------------------------
 
 
-def setup(app) -> None:  # noqa: ANN001
+def setup(app) -> None:
     """Wire logging, tracing, and metrics into a FastAPI application.
 
     Parameters

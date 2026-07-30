@@ -4,6 +4,8 @@
 
 - [Health Check Endpoints](#health-check-endpoints)
 - [Key Configuration Values](#key-configuration-values)
+- [AI Explanation Layer — Degradation & Kill Switch](#ai-explanation-layer--degradation--kill-switch)
+- [Rotating `OPENAI_API_KEY`](#rotating-openai_api_key)
 - [How to Roll Back a Deployment](#how-to-roll-back-a-deployment)
 - [Troubleshooting Common Issues](#troubleshooting-common-issues)
 
@@ -42,6 +44,13 @@ kubectl -n offer-decision exec deploy/offer-decision-service -- \
 | `OPENAI_API_KEY` | `.env` / K8s Secret | OpenAI API key for AI-enhanced explanations |
 | `NEXT_PUBLIC_API_URL` | `.env` / ConfigMap | Backend URL the frontend calls |
 | `DATABASE_URL` | `.env` / K8s Secret | PostgreSQL connection string (optional) |
+| `AI_EXPLAIN_ENABLED` | `.env` / ConfigMap | Kill switch — `false` bypasses OpenAI entirely (default `true`) |
+| `AI_EXPLAIN_TIMEOUT_SECONDS` | `.env` / ConfigMap | Per-attempt OpenAI timeout (default `3`) |
+| `AI_EXPLAIN_MAX_RETRIES` | `.env` / ConfigMap | Retries after the first attempt, retryable errors only (default `1`) |
+| `AI_EXPLAIN_BACKOFF_BASE_SECONDS` | `.env` / ConfigMap | Full-jitter backoff base (default `0.2`) |
+| `AI_EXPLAIN_BACKOFF_MAX_SECONDS` | `.env` / ConfigMap | Backoff ceiling (default `1`) |
+| `AI_EXPLAIN_BREAKER_FAILURE_THRESHOLD` | `.env` / ConfigMap | Consecutive failures before the circuit opens (default `5`) |
+| `AI_EXPLAIN_BREAKER_COOLDOWN_SECONDS` | `.env` / ConfigMap | Open-circuit cooldown before a half-open probe (default `30`) |
 
 ### Infrastructure Values (Terraform)
 
@@ -60,6 +69,117 @@ Key overrides live in `helm/offer-decision-service/values.yaml`:
 - `replicaCount` — Number of pod replicas
 - `resources.requests/limits` — CPU/memory resource bounds
 - `env.*` — Runtime environment variables
+
+---
+
+## AI Explanation Layer — Degradation & Kill Switch
+
+The offer name, discount, and `explanation` are **always** produced by the
+deterministic policy engine (`app/policy.py`). OpenAI only ever populates the
+separate `ai_explanation` field. Any AI failure — kill switch, missing key,
+timeout, API error, malformed response, open circuit — degrades to
+`ai_explanation: null`; the offer itself is unaffected and the request never
+fails because of OpenAI.
+
+### Turning AI off during an OpenAI incident
+
+```bash
+# Fastest path: flip the kill switch and restart the pods
+helm -n offer-decision upgrade offer-decision-service ./helm/offer-decision-service \
+  --reuse-values --set config.AI_EXPLAIN_ENABLED="false"
+
+# Verify: ai_explanation should come back null, offer unchanged
+kubectl -n offer-decision exec deploy/offer-decision-service -- \
+  curl -s -XPOST http://localhost:8000/api/v1/offer \
+  -H 'Content-Type: application/json' \
+  -d '{"subscriber_id":"CHK-1","tenure_months":36,"avg_monthly_spend":120,"churn_risk":0.85,"current_plan":"Basic"}'
+```
+
+Re-enable with `--set config.AI_EXPLAIN_ENABLED="true"` once the provider recovers.
+
+### Metrics to watch (`/metrics`)
+
+| Metric | Meaning |
+|--------|---------|
+| `ai_explanation_calls_total{result,reason}` | Attempts by outcome (`success`/`failure`) and reason |
+| `ai_explanation_latency_seconds{outcome}` | Per-attempt OpenAI latency histogram |
+| `ai_explanation_fallbacks_total{reason}` | Requests served with the deterministic explanation |
+| `ai_explanation_circuit_breaker_state` | `0` closed, `1` half-open, `2` open |
+
+A sustained `ai_explanation_circuit_breaker_state == 2` means the breaker is
+short-circuiting OpenAI: offers are still correct and fast, only the polished
+wording is missing. Log events to grep for: `ai_explain_call_failed`,
+`ai_explain_circuit_state_changed`, `ai_explain_circuit_open`,
+`ai_explain_disabled`, `ai_explain_no_api_key`.
+
+---
+
+## Rotating `OPENAI_API_KEY`
+
+The key is **only** read from the process environment (`os.getenv` in
+`app/ai_explain.py`) and is never written to logs, error responses, traces, or
+metric labels. It is injected from the Kubernetes Secret
+`offer-decision-service-secrets` (key `openai-api-key`), referenced by
+`helm/offer-decision-service/values.yaml` under `secretRef`. There is no
+config file, ConfigMap, or image layer that contains it.
+
+**Rotation is zero-downtime**: the AI layer degrades gracefully, so a brief
+window with an invalid key only removes `ai_explanation` from responses.
+
+1. **Create the replacement key** in the OpenAI dashboard
+   (*API keys → Create new secret key*). Scope it to the service's project and
+   label it with the environment, e.g. `offer-decision-prod-YYYYMMDD`.
+
+2. **Update the Kubernetes Secret** (do not commit the value anywhere):
+
+   ```bash
+   read -rs NEW_OPENAI_KEY   # paste the key; it is not echoed or shell-logged
+   kubectl -n offer-decision create secret generic offer-decision-service-secrets \
+     --from-literal=openai-api-key="$NEW_OPENAI_KEY" \
+     --dry-run=client -o yaml | kubectl -n offer-decision apply -f -
+   unset NEW_OPENAI_KEY
+   ```
+
+   If secrets are managed by external-secrets / AWS Secrets Manager, rotate the
+   upstream secret instead and let the operator sync it:
+
+   ```bash
+   aws secretsmanager put-secret-value \
+     --secret-id offer-decision-service/openai-api-key \
+     --secret-string "$NEW_OPENAI_KEY"
+   ```
+
+3. **Roll the pods** so the new value is picked up (env vars are read at
+   startup):
+
+   ```bash
+   kubectl -n offer-decision rollout restart deploy/offer-decision-service
+   kubectl -n offer-decision rollout status deploy/offer-decision-service
+   ```
+
+4. **Verify** that AI explanations are flowing again — `ai_explanation` should
+   be non-null and `ai_explanation_calls_total{result="success"}` should be
+   increasing, with no `reason="auth_error"` failures:
+
+   ```bash
+   kubectl -n offer-decision exec deploy/offer-decision-service -- \
+     curl -s http://localhost:8000/metrics | grep ai_explanation_calls_total
+   ```
+
+5. **Revoke the old key** in the OpenAI dashboard once step 4 is green.
+
+6. **Rotate local `.env` files** used for demos (`OPENAI_API_KEY=` in `.env`,
+   which is git-ignored) and confirm no key ever landed in git:
+
+   ```bash
+   git log -p -S 'sk-' -- . | head    # expect no matches
+   ```
+
+> **If a key is suspected leaked:** revoke it first in the OpenAI dashboard
+> (that immediately makes it useless), then run steps 1–4. While the key is
+> invalid the service keeps returning correct offers with `ai_explanation:
+> null`; set `AI_EXPLAIN_ENABLED=false` if you want to stop the failing calls
+> entirely in the meantime.
 
 ---
 
@@ -116,7 +236,8 @@ kubectl -n offer-decision set image \
    kubectl -n offer-decision logs deploy/offer-decision-service --tail=100
    ```
 2. Look for Python tracebacks — common causes:
-   - Missing or invalid `OPENAI_API_KEY` (AI explanation fails gracefully, but check logs)
+   - Missing or invalid `OPENAI_API_KEY` — this can never cause a 500; the AI
+     layer degrades to the deterministic explanation (grep `ai_explain_call_failed`)
    - Invalid request payload (Pydantic validation error)
 3. Verify the health endpoint still responds:
    ```bash
