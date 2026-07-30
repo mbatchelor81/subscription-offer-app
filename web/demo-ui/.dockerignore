@@ -9,6 +9,9 @@ out/
 
 # Tests & docs
 tests/
+__tests__/
+jest.config.js
+jest.setup.js
 docs/
 *.md
 
