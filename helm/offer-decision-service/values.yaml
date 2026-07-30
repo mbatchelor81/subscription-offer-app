@@ -76,6 +76,19 @@ autoscaling:
   targetCPUUtilizationPercentage: 75
   # targetMemoryUtilizationPercentage: 80
 
+# -- OpenTelemetry tracing
+# Leave `endpoint` empty to keep tracing a no-op: the OTLP env var is only
+# rendered into the Deployment when a collector endpoint is configured.
+otel:
+  endpoint: ""
+
+# -- Prometheus scraping
+# When enabled, prometheus.io/* scrape annotations are added to the pod template.
+metrics:
+  enabled: true
+  port: 8000
+  path: /metrics
+
 # -- Application environment variables (non-sensitive)
 config:
   APP_ENV: "production"

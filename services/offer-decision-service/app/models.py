@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -86,7 +85,7 @@ class OfferResponse(BaseModel):
     recommended_offer: str
     discount_pct: int = Field(..., ge=0, le=100)
     explanation: str
-    ai_explanation: Optional[str] = Field(
+    ai_explanation: str | None = Field(
         None,
         description="AI-polished version of the explanation (None if unavailable)",
     )
