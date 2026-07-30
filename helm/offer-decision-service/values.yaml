@@ -80,6 +80,13 @@ autoscaling:
 config:
   APP_ENV: "production"
   LOG_LEVEL: "info"
+  # AI explanation layer — augmentation only, never affects the offer decision.
+  # Set AI_EXPLAIN_ENABLED to "false" to bypass OpenAI entirely (kill switch).
+  AI_EXPLAIN_ENABLED: "true"
+  AI_EXPLAIN_TIMEOUT_SECONDS: "3"
+  AI_EXPLAIN_MAX_RETRIES: "1"
+  AI_EXPLAIN_BREAKER_FAILURE_THRESHOLD: "5"
+  AI_EXPLAIN_BREAKER_COOLDOWN_SECONDS: "30"
 
 # -- Secret references for sensitive values
 # These reference an externally managed Kubernetes Secret.
