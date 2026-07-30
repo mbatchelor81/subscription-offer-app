@@ -102,6 +102,57 @@ data "aws_iam_policy_document" "cicd_permissions" {
     ]
     resources = var.eks_cluster_arns
   }
+
+  # Read-only access to the remote state, for `terraform plan` in CI.
+  # No PutObject/DeleteObject: CI never applies.
+  dynamic "statement" {
+    for_each = var.tf_state_bucket_name == "" ? [] : [var.tf_state_bucket_name]
+
+    content {
+      sid    = "TerraformStateRead"
+      effect = "Allow"
+      actions = [
+        "s3:ListBucket",
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+      ]
+      resources = [
+        "arn:aws:s3:::${statement.value}",
+        "arn:aws:s3:::${statement.value}/*",
+      ]
+    }
+  }
+
+  # CI plans run with -lock=false, so only the read action is granted.
+  dynamic "statement" {
+    for_each = var.tf_lock_table_name == "" ? [] : [var.tf_lock_table_name]
+
+    content {
+      sid       = "TerraformLockRead"
+      effect    = "Allow"
+      actions   = ["dynamodb:GetItem"]
+      resources = ["arn:aws:dynamodb:${local.region}:${local.account_id}:table/${statement.value}"]
+    }
+  }
+
+  # Refresh permissions for the resources this configuration manages.
+  statement {
+    sid    = "TerraformPlanRead"
+    effect = "Allow"
+    actions = [
+      "ecr:DescribeRepositories",
+      "ecr:GetLifecyclePolicy",
+      "ecr:GetRepositoryPolicy",
+      "ecr:ListTagsForResource",
+      "iam:GetRole",
+      "iam:GetRolePolicy",
+      "iam:ListRolePolicies",
+      "iam:ListAttachedRolePolicies",
+      "iam:ListRoleTags",
+      "iam:GetOpenIDConnectProvider",
+    ]
+    resources = ["*"]
+  }
 }
 
 resource "aws_iam_role_policy" "cicd" {

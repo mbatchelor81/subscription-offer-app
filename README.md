@@ -131,7 +131,7 @@ The CI/CD pipeline runs on **GitHub Actions** and has four stages:
 
 | Secret | Description |
 |--------|-------------|
-| `AWS_ROLE_ARN` | CI/CD IAM role ARN (from `terraform output cicd_role_arn`) |
+| `AWS_ROLE_ARN` | CI/CD IAM role ARN (from `terraform output cicd_role_arn`). Used by `ci.yml` for ECR/EKS deploys and by `terraform.yml` for read-only plan + drift detection |
 | `SONAR_TOKEN` | SonarCloud authentication token |
 
 ---
@@ -143,9 +143,12 @@ All infrastructure code lives in `infra/terraform/`.
 ### Quick Start
 
 ```bash
+# First time in a fresh account only: create the remote state backend
+(cd infra/terraform/bootstrap && terraform init && terraform apply)
+
 cd infra/terraform
 
-# Initialise providers and modules
+# Initialise providers, modules and the S3 backend
 terraform init
 
 # Review what will be created
@@ -171,10 +174,27 @@ terraform output cicd_role_arn         # → arn:aws:iam::123456789012:role/subs
 terraform output irsa_role_arn         # → (empty unless create_irsa_role = true)
 ```
 
-### Remote State (Optional)
+### Remote State
 
-Edit `backend.tf` to enable S3 + DynamoDB state locking, then run
-`terraform init -reconfigure`.
+State is stored remotely in S3 with DynamoDB locking — `backend.tf` is live, so
+`terraform init` in `infra/terraform/` picks up the shared state.
+
+| Resource | Name |
+|----------|------|
+| State bucket | `subscription-offer-app-tfstate` (key `infra/terraform.tfstate`, us-east-1) |
+| Lock table | `subscription-offer-app-tflock` |
+
+Both are provisioned by `infra/terraform/bootstrap/` (a one-time apply — see
+[its README](infra/terraform/bootstrap/README.md)). The one-time
+`terraform init -migrate-state` procedure and interrupted-migration recovery are
+documented in [docs/runbook.md](docs/runbook.md#terraform-remote-state-s3--dynamodb).
+
+### Terraform CI
+
+`.github/workflows/terraform.yml` runs `fmt -check`, `validate`, and a read-only
+`terraform plan` on PRs touching `infra/terraform/**` (posting the plan summary as
+a PR comment), plus a daily drift-detection job that fails when the plan is
+non-empty. It never runs `apply` or `destroy`; applies stay manual.
 
 ---
 
