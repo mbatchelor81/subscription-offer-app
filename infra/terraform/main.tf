@@ -32,6 +32,10 @@ module "iam" {
   ecr_repository_arns        = [module.ecr.repository_arn]
   eks_cluster_arns           = var.eks_cluster_arns
 
+  # Read-only remote-state access so CI can run `terraform plan`
+  tf_state_bucket_name = var.tf_state_bucket_name
+  tf_lock_table_name   = var.tf_lock_table_name
+
   # IRSA (disabled by default – enable when EKS cluster exists)
   create_irsa_role      = var.create_irsa_role
   eks_oidc_provider_arn = var.eks_oidc_provider_arn

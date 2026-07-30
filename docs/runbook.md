@@ -176,6 +176,13 @@ after writing a partial object. Work through these in order.
 - A daily drift-detection job fails when `terraform plan` is non-empty; treat a
   drift alert as "someone changed infra outside Terraform" and reconcile before
   the next apply.
+- The CI/CD role gets **read-only** state access (`s3:GetObject`/`ListBucket`,
+  `dynamodb:GetItem`) plus describe/get permissions on the managed ECR and IAM
+  resources — enough to plan, not enough to apply. CI plans pass `-lock=false`,
+  so they cannot strand the DynamoDB lock.
+- The PR plan job skips (with a warning and a PR comment) when the role cannot
+  be assumed or the state bucket does not exist yet; `fmt`/`validate` still gate
+  the PR, and the scheduled drift job stays hard-fail.
 
 ---
 

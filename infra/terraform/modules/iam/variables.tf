@@ -41,6 +41,18 @@ variable "eks_cluster_arns" {
   default     = ["*"]
 }
 
+variable "tf_state_bucket_name" {
+  description = "Name of the Terraform remote state bucket the CI/CD role may read (empty disables the grant)"
+  type        = string
+  default     = ""
+}
+
+variable "tf_lock_table_name" {
+  description = "Name of the Terraform lock table the CI/CD role may read (empty disables the grant)"
+  type        = string
+  default     = ""
+}
+
 # ── IRSA ─────────────────────────────────────────────────────────────────────
 
 variable "create_irsa_role" {

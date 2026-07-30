@@ -37,6 +37,7 @@ permissions:
 env:
   TF_VERSION: "1.9.8"
   AWS_REGION: us-east-1
+  STATE_BUCKET: subscription-offer-app-tfstate
   TF_IN_AUTOMATION: "true"
   TF_INPUT: "false"
 
@@ -101,17 +102,42 @@ jobs:
           terraform_wrapper: false
 
       - name: Configure AWS credentials (OIDC)
+        id: aws
+        continue-on-error: true
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
+      - name: Preflight (credentials + state backend)
+        id: preflight
+        # A plan needs both an assumable role and an existing state backend.
+        # Until infra/terraform/bootstrap has been applied the bucket does not
+        # exist, so report why the plan was skipped rather than failing the PR.
+        # Drift detection stays strict — see the `drift` job below.
+        run: |
+          reason=""
+          if [ "${{ steps.aws.outcome }}" != "success" ]; then
+            reason="could not assume \`AWS_ROLE_ARN\` via OIDC — check the role trust policy allows this repository's pull_request subject"
+          elif ! aws s3api head-bucket --bucket "$STATE_BUCKET" 2>/dev/null; then
+            reason="state bucket \`$STATE_BUCKET\` does not exist yet — apply \`infra/terraform/bootstrap\` first"
+          fi
+          if [ -n "$reason" ]; then
+            echo "::warning::Terraform plan skipped: $reason"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "reason=$reason" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Terraform init
+        if: steps.preflight.outputs.ready == 'true'
         working-directory: infra/terraform
         run: terraform init -lockfile=readonly
 
       - name: Terraform plan
         id: plan
+        if: steps.preflight.outputs.ready == 'true'
         working-directory: infra/terraform
         # -detailed-exitcode: 0 = no changes, 1 = error, 2 = changes present.
         # Changes are expected on a PR, so only a real error fails the job.
@@ -134,6 +160,7 @@ jobs:
 
       - name: Check for destroys or replacements
         id: destroy_check
+        if: steps.preflight.outputs.ready == 'true'
         working-directory: infra/terraform
         # Existing ECR repos, the CI/CD role, the account-wide OIDC provider and
         # the EKS bindings must never be destroyed or replaced by a plan.
@@ -159,9 +186,47 @@ jobs:
           PLAN_SUMMARY: ${{ steps.plan.outputs.summary }}
           PLAN_EXITCODE: ${{ steps.plan.outputs.exitcode }}
           DESTROY_COUNT: ${{ steps.destroy_check.outputs.count }}
+          SKIP_REASON: ${{ steps.preflight.outputs.reason }}
         with:
           script: |
             const marker = '<!-- terraform-plan-summary -->';
+
+            const upsert = async (body) => {
+              const { data: comments } = await github.rest.issues.listComments({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+              });
+              const existing = comments.find(c => c.body && c.body.includes(marker));
+              if (existing) {
+                await github.rest.issues.updateComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  comment_id: existing.id,
+                  body,
+                });
+              } else {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: context.issue.number,
+                  body,
+                });
+              }
+            };
+
+            if (process.env.SKIP_REASON) {
+              await upsert([
+                marker,
+                '### Terraform Plan — `infra/terraform`',
+                '',
+                `:warning: **Plan skipped** — ${process.env.SKIP_REASON}.`,
+                '',
+                '`fmt -check` and `validate` still ran in the *Format & Validate* job.',
+              ].join('\n'));
+              return;
+            }
+
             const plan = (process.env.PLAN_SUMMARY || '_Plan did not produce output — see the job log._').trim();
             const truncated = plan.length > 60000
               ? plan.slice(0, 60000) + '\n... output truncated, see job log ...'
@@ -173,7 +238,8 @@ jobs:
             const destroyLine = destroys === undefined || destroys === ''
               ? ''
               : `\nDestroy/replace actions: **${destroys}**\n`;
-            const body = [
+
+            await upsert([
               marker,
               '### Terraform Plan — `infra/terraform`',
               '',
@@ -186,29 +252,7 @@ jobs:
               '```',
               '',
               '</details>',
-            ].join('\n');
-
-            const { data: comments } = await github.rest.issues.listComments({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-            });
-            const existing = comments.find(c => c.body && c.body.includes(marker));
-            if (existing) {
-              await github.rest.issues.updateComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                comment_id: existing.id,
-                body,
-              });
-            } else {
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: context.issue.number,
-                body,
-              });
-            }
+            ].join('\n'));
 
   # -----------------------------------------------------------------
   # Job 3: Drift detection – scheduled, fails when the plan is non-empty

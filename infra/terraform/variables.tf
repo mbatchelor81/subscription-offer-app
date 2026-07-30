@@ -59,6 +59,22 @@ variable "github_repositories" {
 }
 
 ################################################################################
+# Remote state (created by infra/terraform/bootstrap, consumed by backend.tf)
+################################################################################
+
+variable "tf_state_bucket_name" {
+  description = "S3 bucket holding Terraform state; granted read-only to the CI/CD role"
+  type        = string
+  default     = "subscription-offer-app-tfstate"
+}
+
+variable "tf_lock_table_name" {
+  description = "DynamoDB state lock table; granted read-only to the CI/CD role"
+  type        = string
+  default     = "subscription-offer-app-tflock"
+}
+
+################################################################################
 # EKS (optional – only needed when deploying to an existing cluster)
 ################################################################################
 
