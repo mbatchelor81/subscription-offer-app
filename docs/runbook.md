@@ -4,6 +4,7 @@
 
 - [Health Check Endpoints](#health-check-endpoints)
 - [Key Configuration Values](#key-configuration-values)
+- [Terraform Remote State (S3 + DynamoDB)](#terraform-remote-state-s3--dynamodb)
 - [How to Roll Back a Deployment](#how-to-roll-back-a-deployment)
 - [Troubleshooting Common Issues](#troubleshooting-common-issues)
 
@@ -60,6 +61,121 @@ Key overrides live in `helm/offer-decision-service/values.yaml`:
 - `replicaCount` — Number of pod replicas
 - `resources.requests/limits` — CPU/memory resource bounds
 - `env.*` — Runtime environment variables
+
+---
+
+## Terraform Remote State (S3 + DynamoDB)
+
+State lives in `s3://subscription-offer-app-tfstate/infra/terraform.tfstate`
+(us-east-1), locked by the DynamoDB table `subscription-offer-app-tflock`.
+Both are created by `infra/terraform/bootstrap/` and referenced by
+`infra/terraform/backend.tf`.
+
+### One-time: create the backend
+
+```bash
+cd infra/terraform/bootstrap
+terraform init
+terraform plan      # expect only creates: S3 bucket (+ versioning, SSE,
+                    # public access block, policy, lifecycle) and the lock table
+terraform apply
+```
+
+### One-time: migrate existing local state
+
+Run this from the machine that currently holds `infra/terraform/terraform.tfstate`
+— that laptop is the only copy until migration completes.
+
+```bash
+cd infra/terraform
+
+# 1. Back up the local state OUTSIDE the repo first. Non-negotiable.
+cp terraform.tfstate ~/tfstate-backup-$(date +%Y%m%d%H%M%S).json
+
+# 2. Confirm the state you are about to move is the good one.
+terraform state list          # ECR repo, IAM role/policies, etc.
+terraform plan                # should be "No changes"; stop here if it is not
+
+# 3. Migrate. Terraform detects the new backend "s3" block and prompts
+#    "Do you want to copy existing state to the new backend?" -> yes
+terraform init -migrate-state
+
+# 4. Verify the state really landed in S3, then re-plan against it.
+aws s3 ls s3://subscription-offer-app-tfstate/infra/
+terraform state list
+terraform plan                # must still be "No changes. Your infrastructure matches..."
+```
+
+Once step 4 is clean, delete the now-stale local `terraform.tfstate` and
+`terraform.tfstate.backup` (keep the off-repo backup from step 1 for a while).
+Every other engineer just runs `terraform init` and picks up the shared state.
+
+### If the migration is interrupted
+
+Symptoms: the process is killed mid-copy, credentials expire, or `init` fails
+after writing a partial object. Work through these in order.
+
+1. **Do not re-run `apply`.** A half-migrated state can make Terraform believe
+   existing resources are absent and propose recreating the ECR repos, the
+   `subscription-offer-app-cicd` role, or the EKS bindings. Never accept a plan
+   that shows destroy/replace for those.
+
+2. **Check what is in the bucket:**
+   ```bash
+   aws s3 ls s3://subscription-offer-app-tfstate/infra/
+   aws s3api list-object-versions \
+     --bucket subscription-offer-app-tfstate \
+     --prefix infra/terraform.tfstate \
+     --query 'Versions[].{Ver:VersionId,When:LastModified,Size:Size}'
+   ```
+   A zero-byte or missing object means the copy never completed.
+
+3. **Clear a stale lock** (Terraform may have died holding it):
+   ```bash
+   aws dynamodb scan --table-name subscription-offer-app-tflock
+   terraform force-unlock <LOCK_ID>     # only when no one else is running Terraform
+   ```
+
+4. **Retry the migration** from the same machine, using the local state that is
+   still authoritative:
+   ```bash
+   rm -rf .terraform            # drops the partially-written backend config
+   terraform init -migrate-state
+   ```
+
+5. **If the local state was already deleted** and the remote copy is bad,
+   restore from S3 versioning (that is why versioning is enabled):
+   ```bash
+   aws s3api get-object \
+     --bucket subscription-offer-app-tfstate \
+     --key infra/terraform.tfstate \
+     --version-id <GOOD_VERSION_ID> \
+     restored.tfstate
+
+   terraform state push restored.tfstate   # after terraform init
+   terraform plan                          # must be "No changes"
+   ```
+   Failing that, use the off-repo backup from step 1: `terraform state push`
+   it, then re-plan.
+
+6. **Last resort — nothing recoverable.** Re-import rather than re-create.
+   Import IDs for the existing infrastructure:
+   ```bash
+   terraform import module.ecr.aws_ecr_repository.this offer-decision-service
+   terraform import module.iam.aws_iam_role.cicd subscription-offer-app-cicd
+   ```
+   The account-wide OIDC provider stays out of state
+   (`create_oidc_provider = false`). Re-check `terraform plan` shows
+   **0 to destroy** before doing anything else.
+
+### Guardrails
+
+- CI never runs `terraform apply` or `terraform destroy` — see
+  `.github/workflows/terraform.yml`. Applies are manual, from a workstation.
+- The state bucket and lock table carry `prevent_destroy = true`.
+- A daily drift-detection job fails when `terraform plan` is non-empty; treat a
+  drift alert as "someone changed infra outside Terraform" and reconcile before
+  the next apply.
 
 ---
 

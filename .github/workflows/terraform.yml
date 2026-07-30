@@ -1,0 +1,256 @@
+# -----------------------------------------------------------------
+# Terraform – format, validate, plan (PRs) and daily drift detection
+#
+# This workflow is READ-ONLY against AWS. It never runs `terraform apply`
+# or `terraform destroy`; applies are performed manually from a workstation
+# (see docs/runbook.md).
+#
+# Required repository secrets:
+#   AWS_ROLE_ARN — ARN of the GitHub OIDC role assumed for plan/drift
+#                  (`subscription-offer-app-cicd`, from
+#                  `terraform output cicd_role_arn`). Needs read access to
+#                  the state bucket/lock table and the resources under
+#                  management. Same secret already used by ci.yml.
+#
+# No other secrets or variables are needed: region, state bucket and lock
+# table are pinned in infra/terraform/backend.tf and the env block below.
+# -----------------------------------------------------------------
+name: Terraform
+
+on:
+  pull_request:
+    paths:
+      - "infra/terraform/**"
+      - ".github/workflows/terraform.yml"
+  schedule:
+    # Daily drift detection at 07:00 UTC
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: terraform-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  TF_VERSION: "1.9.8"
+  AWS_REGION: us-east-1
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+
+jobs:
+  # -----------------------------------------------------------------
+  # Job 1: Validate – fmt + init (no backend) + validate. No credentials.
+  # -----------------------------------------------------------------
+  validate:
+    name: Format & Validate
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Terraform fmt
+        working-directory: infra/terraform
+        run: terraform fmt -check -recursive -diff
+
+      - name: Terraform init (root, no backend)
+        working-directory: infra/terraform
+        run: terraform init -backend=false
+
+      - name: Terraform validate (root)
+        working-directory: infra/terraform
+        run: terraform validate -no-color
+
+      - name: Terraform init (bootstrap, no backend)
+        working-directory: infra/terraform/bootstrap
+        run: terraform init -backend=false
+
+      - name: Terraform validate (bootstrap)
+        working-directory: infra/terraform/bootstrap
+        run: terraform validate -no-color
+
+  # -----------------------------------------------------------------
+  # Job 2: Plan – read-only plan against AWS, posted as a PR comment
+  # -----------------------------------------------------------------
+  plan:
+    name: Plan
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write        # OIDC
+      contents: read
+      pull-requests: write   # post the plan summary comment
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform init
+        working-directory: infra/terraform
+        run: terraform init -lockfile=readonly
+
+      - name: Terraform plan
+        id: plan
+        working-directory: infra/terraform
+        # -detailed-exitcode: 0 = no changes, 1 = error, 2 = changes present.
+        # Changes are expected on a PR, so only a real error fails the job.
+        run: |
+          set +e
+          terraform plan -no-color -lock=false -detailed-exitcode -out=tfplan > plan.txt 2>&1
+          code=$?
+          set -e
+          echo "exitcode=$code" >> "$GITHUB_OUTPUT"
+          cat plan.txt
+          if [ "$code" -eq 1 ]; then
+            exit 1
+          fi
+          terraform show -no-color tfplan > plan-summary.txt
+          {
+            echo "summary<<PLAN_EOF"
+            tail -c 60000 plan-summary.txt
+            echo "PLAN_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check for destroys or replacements
+        id: destroy_check
+        working-directory: infra/terraform
+        # Existing ECR repos, the CI/CD role, the account-wide OIDC provider and
+        # the EKS bindings must never be destroyed or replaced by a plan.
+        run: |
+          destroys=$(terraform show -json tfplan \
+            | jq '[.resource_changes[]?
+                   | select(.change.actions | index("delete"))] | length')
+          echo "count=$destroys" >> "$GITHUB_OUTPUT"
+          if [ "$destroys" -ne 0 ]; then
+            echo "::error::Plan proposes $destroys destroy/replace action(s). Review before merging."
+            terraform show -json tfplan \
+              | jq -r '.resource_changes[]?
+                       | select(.change.actions | index("delete"))
+                       | "  \(.address): \(.change.actions | join(","))"'
+            exit 1
+          fi
+          echo "Plan contains no destroy or replace actions."
+
+      - name: Comment plan summary on PR
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        env:
+          PLAN_SUMMARY: ${{ steps.plan.outputs.summary }}
+          PLAN_EXITCODE: ${{ steps.plan.outputs.exitcode }}
+          DESTROY_COUNT: ${{ steps.destroy_check.outputs.count }}
+        with:
+          script: |
+            const marker = '<!-- terraform-plan-summary -->';
+            const plan = (process.env.PLAN_SUMMARY || '_Plan did not produce output — see the job log._').trim();
+            const truncated = plan.length > 60000
+              ? plan.slice(0, 60000) + '\n... output truncated, see job log ...'
+              : plan;
+            const status = process.env.PLAN_EXITCODE === '0'
+              ? 'No changes — infrastructure matches configuration.'
+              : 'Changes detected.';
+            const destroys = process.env.DESTROY_COUNT;
+            const destroyLine = destroys === undefined || destroys === ''
+              ? ''
+              : `\nDestroy/replace actions: **${destroys}**\n`;
+            const body = [
+              marker,
+              '### Terraform Plan — `infra/terraform`',
+              '',
+              status,
+              destroyLine,
+              '<details><summary>Show plan</summary>',
+              '',
+              '```terraform',
+              truncated,
+              '```',
+              '',
+              '</details>',
+            ].join('\n');
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+  # -----------------------------------------------------------------
+  # Job 3: Drift detection – scheduled, fails when the plan is non-empty
+  # -----------------------------------------------------------------
+  drift:
+    name: Drift Detection
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform init
+        working-directory: infra/terraform
+        run: terraform init -lockfile=readonly
+
+      - name: Terraform plan (drift check)
+        working-directory: infra/terraform
+        # Exit code 2 means the deployed infrastructure no longer matches the
+        # committed configuration — fail loudly so someone reconciles it.
+        run: |
+          set +e
+          terraform plan -no-color -lock=false -detailed-exitcode
+          code=$?
+          set -e
+          case "$code" in
+            0) echo "No drift detected." ;;
+            2) echo "::error::Drift detected — terraform plan is non-empty for infra/terraform."; exit 1 ;;
+            *) echo "::error::terraform plan failed with exit code $code."; exit "$code" ;;
+          esac
